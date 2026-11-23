@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Crazy Eights</title>
+<style>
+  body { font-family: system-ui, sans-serif; background: #0b6623; color: #fff; margin: 0; padding: 16px; }
+  h1 { margin: 0 0 12px; }
+  .panel { background: rgba(0,0,0,.25); border-radius: 10px; padding: 12px; margin-bottom: 12px; }
+  input, button { font-size: 16px; padding: 8px 12px; border-radius: 6px; border: none; }
+  button { cursor: pointer; background: #ffd54f; color: #222; font-weight: 600; }
+  button:disabled { opacity: .4; cursor: default; }
+  .players { display: flex; gap: 8px; flex-wrap: wrap; }
+  .player { padding: 6px 10px; border-radius: 6px; background: rgba(255,255,255,.1); }
+  .player.turn { background: #ffd54f; color: #222; }
+  .player.offline { opacity: .5; }
+  .table { display: flex; align-items: center; gap: 24px; }
+  .card { display: inline-flex; align-items: center; justify-content: center; width: 60px; height: 88px;
+          background: #fff; color: #222; border-radius: 8px; font-size: 22px; font-weight: 700;
+          box-shadow: 0 2px 4px rgba(0,0,0,.4); margin: 4px; border: 3px solid transparent; }
+  .card.red { color: #c62828; }
+  .card.back { background: repeating-linear-gradient(45deg,#1565c0,#1565c0 6px,#1e88e5 6px,#1e88e5 12px); }
+  .hand .card { cursor: pointer; }
+  .hand .card.playable { border-color: #ffd54f; transform: translateY(-6px); }
+  .hand .card.dim { opacity: .55; cursor: default; }
+  #suitPicker button { font-size: 28px; width: 56px; }
+  #error { color: #ffab91; min-height: 1.2em; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<h1>♠♥ Crazy Eights ♦♣</h1>
+
+<div id="join" class="panel">
+  <input id="name" placeholder="Your name" maxlength="20">
+  <input id="room" placeholder="Room code" maxlength="12">
+  <button onclick="join()">Join</button>
+  <p>Share the room code with friends. Match the top card's <b>suit</b> or <b>rank</b>.
+     <b>8s are wild</b> — pick the new suit. Can't play? Draw one, then play it or pass.
+     First to empty their hand wins.</p>
+</div>
+
+<div id="game" class="hidden">
+  <div class="panel">Room <b id="code"></b> — <span id="log"></span></div>
+  <div class="panel players" id="players"></div>
+  <div class="panel table">
+    <div><div class="card back" id="deck"></div><div id="deckCount"></div></div>
+    <div><div id="top"></div><div>Suit: <b id="suit"></b></div></div>
+    <div>
+      <button id="startBtn" onclick="act({type:'start'})">Start game</button>
+      <button id="drawBtn" onclick="act({type:'draw'})">Draw</button>
+      <button id="passBtn" onclick="act({type:'pass'})">Pass</button>
+    </div>
+  </div>
+  <div id="suitPicker" class="panel hidden">Choose a suit for your 8:
+    <button onclick="pickSuit('♠')">♠</button><button onclick="pickSuit('♥')">♥</button>
+    <button onclick="pickSuit('♦')">♦</button><button onclick="pickSuit('♣')">♣</button>
+  </div>
+  <div class="panel"><div>Your hand:</div><div class="hand" id="hand"></div></div>
+  <div id="error"></div>
+</div>
+
+<script>
+// sessionStorage => each browser tab is its own player (handy for testing).
+const id = sessionStorage.id || (sessionStorage.id = Math.random().toString(36).slice(2));
+let room, state, pending8;
+const $ = (s) => document.getElementById(s);
+const isRed = (s) => s === '♥' || s === '♦';
+$('name').value = sessionStorage.name || '';
+$('room').value = sessionStorage.room || '';
+
+function join() {
+  const name = $('name').value.trim() || 'Player';
+  room = $('room').value.trim().toUpperCase();
+  if (!room) return alert('Enter a room code');
+  sessionStorage.name = name; sessionStorage.room = room;
+  const es = new EventSource(`/events?room=${encodeURIComponent(room)}&id=${id}&name=${encodeURIComponent(name)}`);
+  es.onmessage = (e) => { state = JSON.parse(e.data); render(); };
+  es.onerror = () => { if (!state) { es.close(); alert('Could not join (game in progress or room full?)'); } };
+  $('join').classList.add('hidden');
+  $('game').classList.remove('hidden');
+}
+
+async function act(a) {
+  $('error').textContent = '';
+  const r = await fetch('/action', { method: 'POST', body: JSON.stringify({ ...a, room, id }) });
+  const { error } = await r.json().catch(() => ({ error: 'Request failed' }));
+  if (error) $('error').textContent = error;
+}
+
+function playCard(c) {
+  if (!state.myTurn || !c.playable) return;
+  if (c.r === '8') { pending8 = c.id; $('suitPicker').classList.remove('hidden'); return; }
+  act({ type: 'play', card: c.id });
+}
+function pickSuit(s) {
+  $('suitPicker').classList.add('hidden');
+  act({ type: 'play', card: pending8, suit: s });
+}
+
+function cardEl(c) {
+  const d = document.createElement('div');
+  d.className = 'card' + (isRed(c.s) ? ' red' : '');
+  d.textContent = c.r + c.s;
+  return d;
+}
+
+function render() {
+  const s = state;
+  $('code').textContent = s.code;
+  $('log').textContent = s.log;
+  $('players').innerHTML = '';
+  for (const p of s.players) {
+    const d = document.createElement('div');
+    d.className = 'player' + (p.turn ? ' turn' : '') + (p.online ? '' : ' offline');
+    d.textContent = `${p.name}${p.me ? ' (you)' : ''}` + (s.started ? ` — ${p.cards} 🂠` : '');
+    $('players').appendChild(d);
+  }
+  $('deckCount').textContent = s.started ? `${s.deckCount} left` : '';
+  $('top').innerHTML = '';
+  if (s.top) $('top').appendChild(cardEl(s.top));
+  $('suit').textContent = s.suit || '—';
+  $('suit').style.color = isRed(s.suit) ? '#ff8a80' : '#fff';
+
+  $('startBtn').classList.toggle('hidden', s.started && !s.winner);
+  $('startBtn').textContent = s.winner ? 'Play again' : 'Start game';
+  $('startBtn').disabled = s.players.length < 2;
+  $('drawBtn').disabled = !s.myTurn || s.hasDrawn;
+  $('passBtn').disabled = !s.myTurn || !s.hasDrawn;
+  if (!s.myTurn) $('suitPicker').classList.add('hidden');
+
+  $('hand').innerHTML = '';
+  for (const c of s.hand) {
+    const d = cardEl(c);
+    if (s.myTurn) d.classList.add(c.playable ? 'playable' : 'dim');
+    d.onclick = () => playCard(c);
+    $('hand').appendChild(d);
+  }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+{
+  "name": "crazy-eights",
+  "version": "1.0.0",
+  "description": "Tiny multiplayer Crazy Eights card game (no dependencies)",
+  "main": "server.js",
+  "scripts": { "start": "node server.js" },
+  "license": "MIT"
+}
